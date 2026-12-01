@@ -2,10 +2,12 @@
 name: jupyter-notebook
 description: >
   Convert a Python script into a Jupyter notebook with jupytext and format its
-  comments/notes into clean markdown cells. Use only when the user explicitly
-  asks to turn a .py file into an .ipynb, to "promote comments to markdown", or
-  to clean up / reformat the prose in a notebook. Not proactive — wait for an
-  explicit request. Script -> notebook direction only.
+  comments/notes into clean markdown cells; create analysis notebooks whose
+  numbers are verifiable. Use when the user explicitly asks to turn a .py file
+  into an .ipynb, to "promote comments to markdown", to clean up / reformat
+  notebook prose, or to build an analysis notebook (EDA, cohort analysis,
+  experiment readout). Not proactive — wait for an explicit request.
+  Script -> notebook direction only.
 compatibility: opencode
 ---
 
@@ -16,8 +18,9 @@ lift the explanatory comments in a script/notebook into proper markdown cells.
 It covers the conversion step and the prose-formatting conventions that make a
 notebook read well as a teaching/explainer document.
 
-This skill is about **script -> notebook** conversion only. It does not cover
-notebook -> script export or jupytext pairing/syncing.
+This skill covers **script -> notebook** conversion and **analysis-notebook
+creation**. It does not cover notebook -> script export or jupytext
+pairing/syncing.
 
 ## 1. Prerequisites
 
@@ -173,15 +176,72 @@ them unless the user wants outputs/state preserved:
   uv run jupyter nbconvert --to notebook --execute --inplace notebooks/module_name.ipynb
   ```
 
-## 6. Workflow summary
+## 6. Analysis notebooks: every number must be verifiable
+
+Use this section when the notebook computes numbers anyone will quote
+(EDA, cohort analysis, experiment readouts). A number is verifiable when a
+skeptic can re-run the notebook and get the same figure from source data,
+with no hand-typed intermediaries.
+
+### Numbers live in code, never in prose first
+
+- Every figure quoted in a markdown cell must be produced by a code cell
+  (`console.print` / `display`) that derives it from source data.
+- Never hand-type a result into markdown. Re-run the cell and copy from
+  output, or keep prose qualitative ("higher", "flat") and let the printed
+  tables carry the digits.
+- Headline metrics (KPIs) get a "how it is computed" record: numerator,
+  denominator, and definition per metric (e.g. "2,037 of 2,987 repayments
+  with `days_overdue == 0`"). A downstream report rebuilds these from the
+  same functions; any mismatch fails the build.
+
+### One source of truth
+
+- Reusable logic lives in importable modules (`src/`); the notebook wires
+  it together and reports. No logic duplicated across cells.
+- Splits and grouping follow the project rules (e.g. group by entity such
+  as `customer_id`, never by row); state the rule inline where it affects
+  a number.
+
+### Assert invariants next to the computation
+
+- Join integrity, row counts, key uniqueness, null checks, and grain
+  checks (one row per loan) belong in the same cell as the computation,
+  as `assert`s. A broken assumption must raise, not print and continue.
+- Reconcile competing views instead of blending them (a repayment-timing
+  rate vs a point-in-time snapshot over different populations). Report both.
+
+### One labeled takeaway per figure
+
+- Every table and every chart gets its own closing markdown cell:
+  `### Takeaway (table)` under tables, `### Takeaway (chart)` under
+  charts. Table-only sections use a single unlabeled `### Takeaway`.
+- The report builder places notes by these labels and refuses to build
+  when a label is missing or ambiguous. Keep labels exact, one takeaway
+  per figure, and never merge table and chart notes into one cell.
+- Restate what the compared terms mean at each figure (bucket names,
+  windows, units). A definition in the intro does not carry to the
+  figures a reader actually looks at.
+
+### Verify before sharing
+
+- Re-run the notebook top-to-bottom from a clean kernel.
+- Spot-check individual cases end-to-end against raw rows, so each
+  inferred value is hand-traceable to source fields.
+- Then clear outputs and run `nbformat.validate` (section 5).
+
+## 7. Workflow summary
 
 1. Confirm `jupytext`/`nbformat` are available (install with `uv add --dev` if not).
-2. Convert: `uv run jupytext --to notebook <script>.py`.
+2. Convert: `uv run jupytext --to notebook <script>.py` (conversion path),
+   or scaffold sections directly (analysis path).
 3. Lift the module docstring to a title/intro markdown cell.
 4. Lift each section banner comment block to a `###` markdown cell; keep inline
    code annotations in the code cells.
 5. Fix `__file__` / path assumptions for notebook execution.
-6. (Recommended) Clear outputs, ensure unique cell ids, and run
+6. Analysis notebooks: apply the section-6 checklist (numbers from code,
+   asserts inline, one labeled takeaway per figure, clean-kernel re-run).
+7. (Recommended) Clear outputs, ensure unique cell ids, and run
    `nbformat.validate`.
-7. Show the user the resulting notebook (or a diff of the markdown cells) before
+8. Show the user the resulting notebook (or a diff of the markdown cells) before
    considering the task done.
