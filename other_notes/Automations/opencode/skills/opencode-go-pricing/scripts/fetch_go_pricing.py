@@ -14,6 +14,15 @@ table.
 
 Null request counts and null data-retention values render as `N/A`.
 
+Also computes a weighted top-10 ranking. BenchLeader Index and Artificial
+Analysis Intelligence Index v5.0.2 carry 85% (42.5% each), requests per
+month 8%, usage allowance 4%, and retention 3%. Each metric scales to the
+max in the Go table. Models with fewer than 2,000 requests per 5 hours are
+multiplied by `(req_5h / 2000)^2`. A missing single benchmark is imputed at
+the mean normalized score; models with no benchmark or no usage/request data
+are excluded. Each ranked model also carries a `task_type` enum:
+`planning`, `complex_reasoning`, `implementation`, or `bulk_work`.
+
 Each target column is resolved in passes, first success wins:
 
 1. Header alias match against a list of known names. Handles past
@@ -51,21 +60,57 @@ Gotchas the script handles:
 from __future__ import annotations
 
 import itertools
+import json
 import re
 import sys
 import urllib.request
 from collections.abc import Callable
+from enum import StrEnum
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import NamedTuple
 
 import polars as pl
 
 URL = "https://opencode.ai/docs/go/"
+CONSOLE_URL = "https://opencode.ai/console/go"
 
 # Header hints that uniquely identify each table on the docs page.
 PRICING_TABLE_HINTS = ("Input", "Output")
 REQUESTS_TABLE_HINTS = ("requests per 5 hour", "requests per week", "requests per month")
 PRIVACY_TABLE_HINTS = ("Model training", "Data retention")
+# Fallback source when the docs page drops its inline pricing/requests
+# tables (as happened in Dec 2026): the Console Go page carries one combined
+# table with per-model monthly limits and estimated requests per 5 hours.
+CONSOLE_TABLE_HINTS = ("Est. requests / 5 hr", "Monthly limit")
+
+# Weighted ranking: two benchmarks from two sources, then plan economics.
+BENCHMARKS_PATH = Path(__file__).with_name("benchmarks.json")
+RANKING_LIMIT = 10
+BENCHMARK_WEIGHT = 0.85
+BENCHLEADER_WEIGHT = BENCHMARK_WEIGHT / 2
+AA_WEIGHT = BENCHMARK_WEIGHT / 2
+REQ_MONTH_WEIGHT = 0.08
+USAGE_WEIGHT = 0.04
+RETENTION_WEIGHT = 0.03
+LOW_REQ_5H_FLOOR = 2000.0
+
+
+class TaskType(StrEnum):
+    """Recommended task category for a Go model."""
+
+    PLANNING = "planning"
+    COMPLEX_REASONING = "complex_reasoning"
+    IMPLEMENTATION = "implementation"
+    BULK_WORK = "bulk_work"
+
+
+class BenchmarkEntry(NamedTuple):
+    """Benchmark scores and task category for one Go model."""
+
+    benchleader: float | None
+    aa: float | None
+    task_type: str | None
 
 # Column resolution: header aliases, value-pattern signature, excluded headers.
 # Pricing's monthly limit carries a pattern because the column has been
@@ -416,6 +461,29 @@ def normalize_name(name: str | None) -> str | None:
         name = re.sub(pattern, "", name)
     name = re.sub(r"^MiMo V(\d+\.\d+) Pro$", r"MiMo-V\1-Pro", name)
     name = re.sub(r"^MiMo V(\d+\.\d+)$", r"MiMo-V\1", name)
+    # Console table badge suffixes flattened into the name cell, e.g.
+    # "Step 5 New Limited time", "Beam Contributor New Limited regions".
+    # Strip repeatedly so stacked badges ("New Limited time") all go.
+    changed = True
+    while changed:
+        changed = False
+        for pattern in (
+            r"\s+Limited regions$",
+            r"\s+Limited time$",
+            r"\s+Limited$",
+            r"\s+New$",
+        ):
+            stripped = re.sub(pattern, "", name)
+            if stripped != name:
+                name = stripped
+                changed = True
+    # Dated checkpoint suffix on the Console page ("DeepSeek V4.1 Flash
+    # 1017") vs the undated docs privacy row.
+    name = re.sub(r"^(DeepSeek V[\d.]+ Flash(?: Fast)?)\s+\d{4}$", r"\1", name)
+    # Separator differences between Console and docs names.
+    name = re.sub(r"^GPT-", "GPT ", name)
+    name = re.sub(r"^LongCat-", "LongCat ", name)
+    name = re.sub(r"^MiniMax-", "MiniMax ", name)
     return name.strip()
 
 
@@ -476,6 +544,67 @@ def parse_int(value: str | None) -> int | None:
         return None
 
 
+def parse_go_value(value: str | None) -> int | float | None:
+    """Parse the Go (not Go Plus) amount from a paired Console cell.
+
+    Console cells pair both plans, e.g. ``$15 $60 Go: $15; Go Plus: $60``
+    or ``98 392 Go: 98; Go Plus: 392``. The amount after the first ``Go:``
+    label is the $10 plan's value; without a label the first amount wins.
+    ``∞`` (unlimited promo models) has no digits and yields None.
+    """
+    if value is None:
+        return None
+    labelled = re.search(r"Go:\s*\$?\s*([\d,]+(?:\.\d+)?)", value)
+    if labelled is None:
+        labelled = re.search(r"\$?\s*([\d,]+(?:\.\d+)?)", value)
+    if labelled is None:
+        return None
+    amount = labelled.group(1).replace(",", "")
+    return float(amount) if "." in amount else int(amount)
+
+
+def _console_pricing_and_requests(
+    table: list[list[str]],
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Build pricing/request rows from the Console limits table (Go column).
+
+    Week/month request counts are not published on the Console page; they
+    are derived from the 5-hour estimate via the documented window sizing
+    (5h = 20%, week = 50%, month = 100% of the same monthly allowance), so
+    week = 5h * 2.5 and month = 5h * 5 for the same typical request pattern.
+    """
+    limit_idx = _resolve_column(
+        table, COLUMN_LOOKUPS["pricing_limit"], "console monthly limit"
+    )
+    req_idx = _resolve_column(
+        table,
+        ColumnLookup(("Est. requests / 5 hr", "Est. requests / 5 hours"), None),
+        "console requests per 5 hour",
+    )
+    pricing_rows: list[dict[str, object]] = []
+    requests_rows: list[dict[str, object]] = []
+    for row in table[1:]:
+        if not row or not row[0].strip():
+            continue
+        pricing_rows.append(
+            {
+                "model": normalize_name(row[0]),
+                "usage": parse_go_value(row[limit_idx]) if limit_idx < len(row) else None,
+            }
+        )
+        req_5h = parse_go_value(row[req_idx]) if req_idx < len(row) else None
+        req_5h_int = int(req_5h) if req_5h is not None else None
+        requests_rows.append(
+            {
+                "model": normalize_name(row[0]),
+                "req_5h": req_5h_int,
+                "req_week": int(round(req_5h_int * 2.5)) if req_5h_int is not None else None,
+                "req_month": req_5h_int * 5 if req_5h_int is not None else None,
+            }
+        )
+    return pricing_rows, requests_rows
+
+
 def render_markdown(df: pl.DataFrame) -> str:
     """Render a Polars DataFrame as a markdown pipe table with `N/A` for nulls."""
     columns = df.columns
@@ -508,6 +637,230 @@ def _format_cell(value: object) -> str:
     return str(value)
 
 
+def _as_number(value: object) -> float | None:
+    """Return a numeric cell as float, or None when it is missing or non-numeric."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    return None
+
+
+def load_benchmarks(path: Path = BENCHMARKS_PATH) -> dict[str, BenchmarkEntry]:
+    """Load the local benchmark snapshot keyed by Go model name."""
+    if not path.exists():
+        raise RuntimeError(f"benchmark snapshot not found: {path}")
+    payload: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError(f"benchmark snapshot must be a JSON object: {path}")
+    raw_models: object = payload.get("models", [])
+    if not isinstance(raw_models, list):
+        raise TypeError(f"benchmark snapshot has an invalid models list: {path}")
+    valid_task_types: set[str] = {member.value for member in TaskType}
+    scores: dict[str, BenchmarkEntry] = {}
+    for raw_entry in raw_models:
+        if not isinstance(raw_entry, dict):
+            continue
+        model: object = raw_entry.get("model")
+        if not isinstance(model, str) or not model.strip():
+            continue
+        task_type_value: object = raw_entry.get("task_type")
+        task_type: str | None = None
+        if isinstance(task_type_value, str):
+            if task_type_value in valid_task_types:
+                task_type = task_type_value
+            else:
+                print(
+                    f"warning: unknown task_type {task_type_value!r} for {model!r}",
+                    file=sys.stderr,
+                )
+        scores[model] = BenchmarkEntry(
+            benchleader=_as_number(raw_entry.get("benchleader_index")),
+            aa=_as_number(raw_entry.get("aa_intelligence_index")),
+            task_type=task_type,
+        )
+    return scores
+
+
+_RETENTION_DAYS_RE: re.Pattern[str] = re.compile(r"(\d+)\s*days?", re.IGNORECASE)
+
+
+def _retention_score(value: str | None) -> float:
+    """Score retention: 0 days = 100, 30 days = 50, 60+ days = 0, Not ZDR = 0."""
+    if value is None:
+        return 50.0
+    text = value.strip().lower()
+    if not text or text in {"n/a", "-"}:
+        return 50.0
+    if "not zdr" in text:
+        return 0.0
+    if "zdr" in text:
+        return 100.0
+    match = _RETENTION_DAYS_RE.search(text)
+    if match is None:
+        return 50.0
+    days = int(match.group(1))
+    return max(0.0, 100.0 - (days * 50.0 / 30.0))
+
+
+def build_ranking(
+    df: pl.DataFrame,
+    benchmarks: dict[str, BenchmarkEntry],
+) -> pl.DataFrame:
+    """Compute the weighted top-10 ranking with the low-request penalty."""
+    candidates: list[dict[str, object]] = []
+    for row in df.to_dicts():
+        model_value: object = row.get("model")
+        if not isinstance(model_value, str):
+            continue
+        model: str = model_value
+        entry: BenchmarkEntry | None = benchmarks.get(model)
+        if entry is None:
+            print(
+                f"warning: no benchmark entry for {model!r}; excluding from ranking",
+                file=sys.stderr,
+            )
+            continue
+        benchleader: float | None = entry.benchleader
+        aa: float | None = entry.aa
+        task_type: str | None = entry.task_type
+        usage: float | None = _as_number(row.get("usage"))
+        req_month: float | None = _as_number(row.get("req_month"))
+        req_5h: float | None = _as_number(row.get("req_5h"))
+        retention_value: object = row.get("data_retention")
+        retention: str | None = (
+            retention_value if isinstance(retention_value, str) else None
+        )
+        if benchleader is None and aa is None:
+            print(
+                f"warning: excluding {model!r} from ranking (no benchmark scores)",
+                file=sys.stderr,
+            )
+            continue
+        if usage is None or req_month is None or req_5h is None:
+            print(
+                f"warning: excluding {model!r} from ranking (missing usage/request data)",
+                file=sys.stderr,
+            )
+            continue
+        candidates.append(
+            {
+                "model": model,
+                "task_type": task_type,
+                "benchleader": benchleader,
+                "aa": aa,
+                "usage": usage,
+                "req_month": req_month,
+                "req_5h": req_5h,
+                "retention": retention,
+            }
+        )
+
+    benchleader_values: list[float] = [
+        float(value)
+        for item in candidates
+        if (value := item["benchleader"]) is not None and isinstance(value, int | float)
+    ]
+    aa_values: list[float] = [
+        float(value)
+        for item in candidates
+        if (value := item["aa"]) is not None and isinstance(value, int | float)
+    ]
+    if not benchleader_values or not aa_values:
+        raise RuntimeError("benchmark snapshot has no usable scores")
+    max_benchleader: float = max(benchleader_values)
+    max_aa: float = max(aa_values)
+    max_req_month: float = max(float(item["req_month"]) for item in candidates)
+    max_usage: float = max(float(item["usage"]) for item in candidates)
+
+    benchleader_norms: list[float] = [
+        float(item["benchleader"]) / max_benchleader * 100.0
+        for item in candidates
+        if isinstance(item["benchleader"], int | float)
+    ]
+    aa_norms: list[float] = [
+        float(item["aa"]) / max_aa * 100.0
+        for item in candidates
+        if isinstance(item["aa"], int | float)
+    ]
+    mean_benchleader_norm: float = sum(benchleader_norms) / len(benchleader_norms)
+    mean_aa_norm: float = sum(aa_norms) / len(aa_norms)
+
+    ranked: list[dict[str, object]] = []
+    for item in candidates:
+        benchleader_value: object = item["benchleader"]
+        aa_value: object = item["aa"]
+        benchleader_norm: float = (
+            float(benchleader_value) / max_benchleader * 100.0
+            if isinstance(benchleader_value, int | float)
+            else mean_benchleader_norm
+        )
+        aa_norm: float = (
+            float(aa_value) / max_aa * 100.0
+            if isinstance(aa_value, int | float)
+            else mean_aa_norm
+        )
+        benchmark_score: float = (benchleader_norm + aa_norm) / 2.0
+        req_month: float = float(item["req_month"])
+        req_5h: float = float(item["req_5h"])
+        usage: float = float(item["usage"])
+        req_norm: float = req_month / max_req_month * 100.0
+        usage_norm: float = usage / max_usage * 100.0
+        retention_value: object = item["retention"]
+        retention_score: float = _retention_score(
+            retention_value if isinstance(retention_value, str) else None
+        )
+        base_score: float = (
+            BENCHLEADER_WEIGHT * benchleader_norm
+            + AA_WEIGHT * aa_norm
+            + REQ_MONTH_WEIGHT * req_norm
+            + USAGE_WEIGHT * usage_norm
+            + RETENTION_WEIGHT * retention_score
+        )
+        penalty: float = 1.0
+        if req_5h < LOW_REQ_5H_FLOOR:
+            penalty = (req_5h / LOW_REQ_5H_FLOOR) ** 2
+        weighted_total: float = base_score * penalty
+        retention_text: str = (
+            retention_value if isinstance(retention_value, str) else "N/A"
+        )
+        ranked.append(
+            {
+                "rank": 0,
+                "model": item["model"],
+                "task_type": item["task_type"],
+                "benchleader": item["benchleader"],
+                "aa": item["aa"],
+                "benchmark_score": round(benchmark_score, 1),
+                "req_month": int(req_month),
+                "usage": int(usage) if usage.is_integer() else usage,
+                "retention": retention_text,
+                "penalty": round(penalty, 2),
+                "weighted_total": round(weighted_total, 1),
+                "_sort": weighted_total,
+            }
+        )
+
+    ranked.sort(key=lambda item: float(item["_sort"]), reverse=True)
+    top: list[dict[str, object]] = ranked[:RANKING_LIMIT]
+    for index, item in enumerate(top, start=1):
+        item["rank"] = index
+    columns: list[str] = [
+        "rank",
+        "model",
+        "task_type",
+        "benchleader",
+        "aa",
+        "benchmark_score",
+        "req_month",
+        "usage",
+        "retention",
+        "penalty",
+        "weighted_total",
+    ]
+    return pl.DataFrame([{column: item[column] for column in columns} for item in top])
+
+
 def build_table() -> pl.DataFrame:
     """Fetch the page, parse tables, and return the joined DataFrame."""
     html = fetch_html(URL)
@@ -530,7 +883,43 @@ def build_table() -> pl.DataFrame:
     if requests_table is None:
         requests_table = _search_tables(tables, "requests", _resolve_request_columns)
     if requests_table is None:
-        raise RuntimeError("could not locate the requests table")
+        # Fallback: the docs page no longer carries inline pricing/requests
+        # tables, but the Console Go page publishes monthly limits and
+        # estimated requests per 5 hours. Rebuild docs-shaped tables from
+        # it (Go column values) and let the normal pipeline below run.
+        console_table = find_table_by_hints(
+            extract_tables(fetch_html(CONSOLE_URL)), CONSOLE_TABLE_HINTS
+        )
+        if console_table is None:
+            raise RuntimeError(
+                "could not locate the requests table on the docs page, "
+                f"nor the Console limits table at {CONSOLE_URL}"
+            )
+        print(
+            "warning: docs page has no requests table; pricing and "
+            "requests taken from the Console Go limits table "
+            "(week/month derived from the 20%/50%/100% window sizing).",
+            file=sys.stderr,
+        )
+        console_pricing, console_requests = _console_pricing_and_requests(console_table)
+        pricing_table = [["Model", "Monthly limit"]] + [
+            [
+                str(row["model"]),
+                f"${row['usage']}" if row["usage"] is not None else "-",
+            ]
+            for row in console_pricing
+        ]
+        requests_table = [
+            ["Model", "requests per 5 hour", "requests per week", "requests per month"]
+        ] + [
+            [
+                str(row["model"]),
+                str(row["req_5h"]) if row["req_5h"] is not None else "-",
+                str(row["req_week"]) if row["req_week"] is not None else "-",
+                str(row["req_month"]) if row["req_month"] is not None else "-",
+            ]
+            for row in console_requests
+        ]
     privacy_table = find_table_by_hints(tables, PRIVACY_TABLE_HINTS)
     if privacy_table is None:
         privacy_table = _search_tables(
@@ -620,13 +1009,22 @@ def build_table() -> pl.DataFrame:
 
 
 def main() -> int:
-    """Fetch, join, and print the Go model table."""
+    """Fetch, join, and print the Go model table plus weighted top-10 ranking."""
     try:
         df = build_table()
     except Exception as exc:  # noqa: BLE001 - top-level CLI error boundary
         print(f"error: {exc}", file=sys.stderr)  # noqa: T201 - CLI error output
         return 1
     print(render_markdown(df))  # noqa: T201 - script output is the markdown table
+    try:
+        ranking = build_ranking(df, load_benchmarks())
+    except Exception as exc:  # noqa: BLE001 - top-level CLI error boundary
+        print(f"error: ranking failed: {exc}", file=sys.stderr)  # noqa: T201 - CLI error output
+        return 1
+    print()  # noqa: T201 - separates the two tables
+    print("### Top 10 weighted ranking")  # noqa: T201 - heading for the second table
+    print()  # noqa: T201 - markdown spacing
+    print(render_markdown(ranking))  # noqa: T201 - script output is the markdown table
     return 0
 
 

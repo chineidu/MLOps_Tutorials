@@ -1,0 +1,42 @@
+{
+  "as_of": "2026-12-22",
+  "sources": {
+    "benchleader_index": "BenchLeader Index, BenchLeader, https://www.benchleader.com/leaderboards/quality",
+    "aa_intelligence_index": "Artificial Analysis Intelligence Index v5.0.2, https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index"
+  },
+  "models": [
+    {"model": "GLM-5.3", "benchleader_index": 61.7, "aa_intelligence_index": 32.0, "task_type": "planning"},
+    {"model": "Hy4 flash", "benchleader_index": 50.4, "aa_intelligence_index": 24.3, "task_type": "bulk_work"},
+    {"model": "DeepSeek V4.1 Flash", "benchleader_index": 64.5, "aa_intelligence_index": 41.0, "task_type": "implementation"},
+    {"model": "Muse Ember 1.1", "benchleader_index": 62.2, "aa_intelligence_index": 41.0, "task_type": "complex_reasoning"},
+    {"model": "MiMo-V2.6-Flash", "benchleader_index": 58.9, "aa_intelligence_index": 27.0, "task_type": "implementation"},
+    {"model": "LongCat 2.5", "benchleader_index": null, "aa_intelligence_index": null, "task_type": null, "note": "unrated by both sources"},
+    {"model": "GLM-5.3-Flash", "benchleader_index": 64.0, "aa_intelligence_index": 28.0, "task_type": "implementation"},
+    {"model": "Qwen3.7 Plus", "benchleader_index": 59.8, "aa_intelligence_index": null, "task_type": "bulk_work", "note": "no AA v5 score"},
+    {"model": "MiniMax M3", "benchleader_index": 57.8, "aa_intelligence_index": 19.0, "task_type": "bulk_work"},
+    {"model": "Hy4", "benchleader_index": 62.7, "aa_intelligence_index": 35.0, "task_type": "implementation"},
+    {"model": "Kimi K3.1 Pro", "benchleader_index": 66.7, "aa_intelligence_index": 47.0, "task_type": "planning"},
+    {"model": "Qwen3.8 Flash", "benchleader_index": 60.2, "aa_intelligence_index": 28.0, "task_type": "implementation", "note": "BenchLeader/AA name is Qwen3.8 Flash Next"},
+    {"model": "DeepSeek V4.1 Flash 1214 Fast", "benchleader_index": 64.5, "aa_intelligence_index": 41.0, "task_type": "bulk_work", "note": "inherits DeepSeek V4.1 Flash 1214 scores"},
+    {"model": "MiniMax M3.1 Flash", "benchleader_index": 57.9, "aa_intelligence_index": 29.0, "task_type": "bulk_work"},
+    {"model": "Kimi K3.1 Pro Fast", "benchleader_index": 66.7, "aa_intelligence_index": 47.0, "task_type": "planning", "note": "inherits Kimi K3.1 Pro scores"},
+    {"model": "GLM-5.3 Fast", "benchleader_index": 61.7, "aa_intelligence_index": 32.0, "task_type": "planning", "note": "inherits GLM-5.3 scores"},
+    {"model": "GPT 6 Luna", "benchleader_index": 59.0, "aa_intelligence_index": 28.0, "task_type": "bulk_work"},
+    {"model": "Claude Haiku 5.5", "benchleader_index": 63.0, "aa_intelligence_index": 37.0, "task_type": "bulk_work"},
+    {"model": "MiMo-V2.6-Pro", "benchleader_index": 61.1, "aa_intelligence_index": 30.0, "task_type": "complex_reasoning"},
+    {"model": "Kimi K3.2 Flash", "benchleader_index": 67.0, "aa_intelligence_index": 43.0, "task_type": "planning", "note": "AA score is v5.1; no v5.0.2 score"},
+    {"model": "GPT 5.6 Luna", "benchleader_index": 61.5, "aa_intelligence_index": 23.8, "task_type": "bulk_work"},
+    {"model": "DeepSeek V4 Pro", "benchleader_index": 59.1, "aa_intelligence_index": 23.1, "task_type": "complex_reasoning"},
+    {"model": "MiniMax M4", "benchleader_index": 65.3, "aa_intelligence_index": 47.0, "task_type": "planning"},
+    {"model": "Qwen4 Max", "benchleader_index": 66.5, "aa_intelligence_index": 43.0, "task_type": "planning"},
+    {"model": "Step 5", "benchleader_index": 63.4, "aa_intelligence_index": 40.0, "task_type": "complex_reasoning"},
+    {"model": "GLM-5.4", "benchleader_index": 63.0, "aa_intelligence_index": 42.0, "task_type": "complex_reasoning"},
+    {"model": "Grok 4.7", "benchleader_index": 63.6, "aa_intelligence_index": 35.0, "task_type": "complex_reasoning"},
+    {"model": "Qwen3.8 Max", "benchleader_index": 65.0, "aa_intelligence_index": 34.0, "task_type": "planning"},
+    {"model": "Gemini 4 Argon", "benchleader_index": 71.1, "aa_intelligence_index": 51.0, "task_type": "planning"},
+    {"model": "Kimi K3", "benchleader_index": 64.6, "aa_intelligence_index": 17.4, "task_type": "planning", "note": "AA v5.0.2 score is low effort only"},
+    {"model": "Beam Contributor", "benchleader_index": null, "aa_intelligence_index": null, "task_type": null, "note": "free contributor model, unrated"},
+    {"model": "SubQ Savant 1.4 Free", "benchleader_index": null, "aa_intelligence_index": null, "task_type": null, "note": "free model, unrated"},
+    {"model": "Iceman Contributor Free", "benchleader_index": null, "aa_intelligence_index": null, "task_type": null, "note": "free model, unrated"}
+  ]
+}

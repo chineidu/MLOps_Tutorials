@@ -1,6 +1,6 @@
 ---
 name: opencode-go-pricing
-description: Fetch the live opencode Go docs page (https://opencode.ai/docs/go/) and render a joined table of model name, usage allowance in USD, requests per 5 hours/week/month, and data retention. Use ONLY when the user asks about opencode Go pricing, opencode Go model usage limits, model request quotas, or data retention for Go models.
+description: Fetch the live opencode Go docs page (https://opencode.ai/docs/go/) and render a joined table of model name, usage allowance in USD, requests per 5 hours/week/month, and data retention, plus a weighted top-10 model ranking. Use ONLY when the user asks about opencode Go pricing, opencode Go model usage limits, model request quotas, data retention for Go models, or the best-value Go models.
 ---
 
 # opencode-go-pricing
@@ -57,14 +57,46 @@ fallback prints a stderr warning naming what it found so it can be
 promoted into the alias or hint lists; total failure still raises
 instead of guessing.
 
-The helper script owns both pieces deterministically:
+## Weighted top-10 ranking
+
+The script also prints a `Top 10 weighted ranking` table. It uses two
+benchmarks from two sources, both stored in `scripts/benchmarks.json`
+(a local snapshot with an `as_of` date and source URLs):
+
+- **BenchLeader Index** (BenchLeader) and **Artificial Analysis Intelligence
+  Index v5.0.2** (Artificial Analysis). Each carries 42.5% of the total
+  (85% combined).
+- **Requests per month** carries 8%, **usage allowance** 4%, and **data
+  retention** 3%. Retention scores 0 days as 100, 30 days as 50, decaying
+  linearly to 0 at 60 days; `Not ZDR` is 0 and unknown is 50.
+- Every metric is normalized to the highest value in the Go table (top =
+  100). A missing single benchmark is imputed at the mean normalized score
+  for that benchmark. Models missing both benchmarks, or missing
+  usage/request data, are excluded from the ranking.
+- Models with fewer than 2,000 requests per 5 hours are penalized
+  quadratically: `weighted_total = base_score * (req_5h / 2000)^2`.
+  Models at or above 2,000 req/5h are not penalized.
+- Each ranked model carries a `task_type` enum, stored per model in
+  `scripts/benchmarks.json`: `planning` (design, decomposition, review),
+  `complex_reasoning` (hard analysis, maths, research, debugging),
+  `implementation` (coding, tool use, agentic edits), and `bulk_work`
+  (high-volume, batch, large-context, repetitive work).
+
+The snapshot is static on purpose: refresh `scripts/benchmarks.json` when
+the benchmark leaderboards move, and keep the Go model names exactly as the
+pricing table renders them. Fast variants inherit their base model's
+benchmark scores; unrated models keep nulls and are excluded from the
+ranking.
+
+The helper script owns both tables deterministically:
 
 ```bash
 uv run ~/.config/opencode/skills/opencode-go-pricing/scripts/fetch_go_pricing.py
 ```
 
-Run it, paste the resulting markdown table into your reply. Do not
-re-derive the join, sort, or normalization in the prompt — that is what
-the script exists to prevent. If the script reports that a table could
-not be located, say so plainly and ask the user how to proceed; do not
-fall back to a hand-rolled join.
+Run it, paste both resulting markdown tables (the joined pricing table and
+the top-10 weighted ranking) into your reply. Do not re-derive the join,
+sort, ranking, or normalization in the prompt — that is what the script
+exists to prevent. If the script reports that a table could not be located,
+say so plainly and ask the user how to proceed; do not fall back to a
+hand-rolled join.
